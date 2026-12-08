@@ -1,55 +1,16 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import Button from './components/Button.jsx'
 import Icon from './components/Icon.jsx'
 import Modal from './components/Modal.jsx'
 import TextInput from './components/TextInput.jsx'
+import {
+  deleteLink,
+  getLinks,
+  isSavedLink,
+  saveLink,
+  updateLink,
+} from './services/linkStorage.js'
 import './App.css'
-
-const STORAGE_KEY = 'linkdrop-links'
-
-function isSavedLink(value) {
-  if (
-    !value ||
-    typeof value.id !== 'string' ||
-    typeof value.title !== 'string' ||
-    typeof value.url !== 'string' ||
-    typeof value.favorite !== 'boolean' ||
-    !Number.isFinite(value.createdAt)
-  ) {
-    return false
-  }
-
-  try {
-    return ['http:', 'https:'].includes(new URL(value.url).protocol)
-  } catch {
-    return false
-  }
-}
-
-function getInitialLinks() {
-  try {
-    const savedLinks = localStorage.getItem(STORAGE_KEY)
-    if (!savedLinks) return { links: [], error: '' }
-
-    const parsedLinks = JSON.parse(savedLinks)
-    if (!Array.isArray(parsedLinks)) {
-      throw new TypeError('Saved links must be a list.')
-    }
-
-    const links = parsedLinks.filter(isSavedLink)
-    const error =
-      links.length === parsedLinks.length
-        ? ''
-        : 'Some saved links could not be restored.'
-    return { links, error }
-  } catch (error) {
-    console.error('Unable to load LinkDrop links from local storage.', error)
-    return {
-      links: [],
-      error: 'Saved links could not be loaded. New links may not persist.',
-    }
-  }
-}
 
 function getLinkDetails(url) {
   const hostname = new URL(url).hostname.replace(/^www\./, '')
@@ -77,16 +38,45 @@ function formatSavedDate(timestamp) {
 
 function normalizeUrl(value) {
   const trimmedUrl = value.trim()
-  const urlWithProtocol = /^[a-z][a-z\d+.-]*:/i.test(trimmedUrl)
+  if (!trimmedUrl) {
+    throw new TypeError('Enter a website address.')
+  }
+
+  const looksLikeHostWithPort = /^[^/:?#]+:\d+(?:[/?#]|$)/.test(trimmedUrl)
+  const hasScheme = /^[a-z][a-z\d+.-]*:/i.test(trimmedUrl)
+  const urlWithProtocol = hasScheme && !looksLikeHostWithPort
     ? trimmedUrl
     : `https://${trimmedUrl}`
   const parsedUrl = new URL(urlWithProtocol)
 
-  if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
+  if (
+    !['http:', 'https:'].includes(parsedUrl.protocol) ||
+    !parsedUrl.hostname ||
+    parsedUrl.username ||
+    parsedUrl.password
+  ) {
     throw new TypeError('Enter an http or https address.')
   }
 
   return parsedUrl.href
+}
+
+function hasDuplicateUrl(links, normalizedUrl, exceptId) {
+  return links.some(
+    (link) =>
+      link.id !== exceptId && new URL(link.url).href === normalizedUrl,
+  )
+}
+
+function isSafeFaviconUrl(value) {
+  if (typeof value !== 'string') return false
+  if (/^data:image\/(?:png|jpeg|gif|webp);base64,/i.test(value)) return true
+
+  try {
+    return ['http:', 'https:'].includes(new URL(value).protocol)
+  } catch {
+    return false
+  }
 }
 
 function EmptyState({ isFavoritesView, onAddLink, onShowAll }) {
@@ -115,13 +105,25 @@ function EmptyState({ isFavoritesView, onAddLink, onShowAll }) {
   )
 }
 
-function LinkCard({ link, onToggleFavorite, onDelete }) {
+function LinkCard({ link, onToggleFavorite, onEdit, onDelete }) {
   const { hostname, monogram } = getLinkDetails(link.url)
+  const [faviconFailed, setFaviconFailed] = useState(false)
+  const faviconUrl = isSafeFaviconUrl(link.faviconUrl) ? link.faviconUrl : ''
 
   return (
     <article className="link-card">
-      <div className="link-card__monogram" aria-hidden="true">
-        {monogram}
+      <div className="link-card__monogram">
+        {faviconUrl && !faviconFailed ? (
+          <img
+            className="link-card__favicon"
+            src={faviconUrl}
+            alt=""
+            aria-hidden="true"
+            onError={() => setFaviconFailed(true)}
+          />
+        ) : (
+          <span aria-hidden="true">{monogram}</span>
+        )}
       </div>
       <div className="link-card__content">
         <div className="link-card__meta">
@@ -140,6 +142,9 @@ function LinkCard({ link, onToggleFavorite, onDelete }) {
           {link.title}
           <Icon name="arrow-up-right" size={15} />
         </a>
+        {link.description && (
+          <p className="link-card__description">{link.description}</p>
+        )}
         <p className="link-card__url">{link.url}</p>
       </div>
       <div className="link-card__actions">
@@ -156,6 +161,13 @@ function LinkCard({ link, onToggleFavorite, onDelete }) {
         </Button>
         <Button
           variant="icon"
+          aria-label={`Edit ${link.title}`}
+          onClick={() => onEdit(link)}
+        >
+          <Icon name="edit" size={17} />
+        </Button>
+        <Button
+          variant="icon"
           className="link-card__delete"
           aria-label={`Delete ${link.title}`}
           onClick={() => onDelete(link.id)}
@@ -168,83 +180,243 @@ function LinkCard({ link, onToggleFavorite, onDelete }) {
 }
 
 function App() {
-  const [initialState] = useState(getInitialLinks)
-  const [links, setLinks] = useState(initialState.links)
-  const [storageError, setStorageError] = useState(initialState.error)
+  const [links, setLinks] = useState([])
+  const [storageError, setStorageError] = useState('')
+  const [isLoading, setIsLoading] = useState(true)
   const [activeView, setActiveView] = useState('all')
   const [isModalOpen, setIsModalOpen] = useState(false)
+  const [editingLinkId, setEditingLinkId] = useState(null)
+  const [pendingDeleteId, setPendingDeleteId] = useState(null)
   const [title, setTitle] = useState('')
   const [url, setUrl] = useState('')
-  const [urlError, setUrlError] = useState('')
+  const [description, setDescription] = useState('')
+  const [formErrors, setFormErrors] = useState({ url: '', title: '' })
 
   const favorites = links.filter((link) => link.favorite)
   const visibleLinks = activeView === 'favorites' ? favorites : links
+  const pendingDeleteLink = links.find((link) => link.id === pendingDeleteId)
 
-  function saveLinks(nextLinks) {
-    setLinks(nextLinks)
+  useEffect(() => {
+    let isMounted = true
 
+    async function loadLinks() {
+      try {
+        const savedLinks = await getLinks()
+        const restoredLinks = savedLinks.filter(isSavedLink)
+
+        if (!isMounted) return
+
+        setLinks(restoredLinks)
+        if (restoredLinks.length !== savedLinks.length) {
+          setStorageError('Some saved links could not be restored.')
+        }
+      } catch (error) {
+        console.error('Unable to load LinkDrop links from Chrome storage.', error)
+        if (isMounted) {
+          setStorageError(
+            'Saved links could not be loaded. New links may not persist.',
+          )
+        }
+      } finally {
+        if (isMounted) setIsLoading(false)
+      }
+    }
+
+    loadLinks()
+    return () => {
+      isMounted = false
+    }
+  }, [])
+
+  async function persistLinks(operation, errorMessage) {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(nextLinks))
+      const nextLinks = await operation()
+      setLinks(nextLinks)
       setStorageError('')
+      return true
     } catch (error) {
-      console.error('Unable to save LinkDrop links to local storage.', error)
-      setStorageError('Your changes could not be saved on this device.')
+      console.error(errorMessage, error)
+      setStorageError(
+        error instanceof Error
+          ? `Your changes could not be saved: ${error.message}`
+          : 'Your changes could not be saved in storage.',
+      )
+      return false
     }
   }
 
   function closeModal() {
     setIsModalOpen(false)
+    setEditingLinkId(null)
     setTitle('')
     setUrl('')
-    setUrlError('')
+    setDescription('')
+    setFormErrors({ url: '', title: '' })
   }
 
   function openAddLinkModal() {
+    setEditingLinkId(null)
     setTitle('')
     setUrl('')
-    setUrlError('')
+    setDescription('')
+    setFormErrors({ url: '', title: '' })
     setIsModalOpen(true)
   }
 
-  function handleAddLink(event) {
+  function openEditLinkModal(link) {
+    setEditingLinkId(link.id)
+    setTitle(link.title)
+    setUrl(link.url)
+    setDescription(link.description ?? '')
+    setFormErrors({ url: '', title: '' })
+    setIsModalOpen(true)
+  }
+
+  async function handleSaveLink(event) {
     event.preventDefault()
+
+    const trimmedTitle = title.trim()
+    const nextErrors = {
+      url: url.trim() ? '' : 'Enter a website address.',
+      title: trimmedTitle ? '' : 'Enter a title for this link.',
+    }
+
+    if (nextErrors.url || nextErrors.title) {
+      setFormErrors(nextErrors)
+      return
+    }
 
     let normalizedUrl
     try {
       normalizedUrl = normalizeUrl(url)
     } catch {
-      setUrlError('Enter a valid website address.')
+      setFormErrors((errors) => ({
+        ...errors,
+        url: 'Enter a valid http or https website address.',
+      }))
       return
     }
 
-    const parsedUrl = new URL(normalizedUrl)
-    const linkTitle = title.trim() || parsedUrl.hostname.replace(/^www\./, '')
-    const nextLinks = [
-      {
-        id: crypto.randomUUID(),
-        url: normalizedUrl,
-        title: linkTitle,
-        favorite: false,
-        createdAt: Date.now(),
-      },
-      ...links,
-    ]
+    const isEditing = editingLinkId !== null
+    const isDuplicate = hasDuplicateUrl(links, normalizedUrl, editingLinkId)
+    if (isDuplicate) {
+      setFormErrors({
+        url: 'This URL is already in your collection.',
+        title: '',
+      })
+      return
+    }
 
-    saveLinks(nextLinks)
-    setActiveView('all')
+    const changes = {
+      url: normalizedUrl,
+      title: trimmedTitle,
+      description: description.trim(),
+    }
+    const saved = await persistLinks(
+      () => {
+        if (isEditing) return updateLink(editingLinkId, changes)
+        return saveLink({
+          id: crypto.randomUUID(),
+          ...changes,
+          favorite: false,
+          createdAt: Date.now(),
+        })
+      },
+      isEditing
+        ? 'Unable to update LinkDrop link in Chrome storage.'
+        : 'Unable to save LinkDrop link to Chrome storage.',
+    )
+    if (!saved) return
+
+    if (!isEditing) setActiveView('all')
     closeModal()
   }
 
-  function handleToggleFavorite(id) {
-    saveLinks(
-      links.map((link) =>
-        link.id === id ? { ...link, favorite: !link.favorite } : link,
-      ),
+  async function handleToggleFavorite(id) {
+    const link = links.find((savedLink) => savedLink.id === id)
+    if (!link) return
+
+    await persistLinks(
+      () => updateLink(id, { favorite: !link.favorite }),
+      'Unable to update LinkDrop link in Chrome storage.',
     )
   }
 
+  async function handleSaveCurrentPage() {
+    setStorageError('')
+
+    try {
+      if (!globalThis.chrome?.tabs?.query) {
+        throw new Error('Save Current Page is only available in the extension.')
+      }
+
+      const [activeTab] = await globalThis.chrome.tabs.query({
+        active: true,
+        currentWindow: true,
+      })
+      if (!activeTab?.url) {
+        throw new Error(
+          'Chrome did not expose this tab URL. Reload LinkDrop and allow tab access, or try a regular http or https page.',
+        )
+      }
+
+      let normalizedUrl
+      try {
+        normalizedUrl = normalizeUrl(activeTab.url)
+      } catch {
+        throw new Error(
+          'This browser page cannot be saved. Only http and https pages are supported.',
+        )
+      }
+
+      if (hasDuplicateUrl(links, normalizedUrl)) {
+        setStorageError('This page is already in your collection.')
+        return
+      }
+
+      const title =
+        activeTab.title?.trim() ||
+        new URL(normalizedUrl).hostname.replace(/^www\./, '')
+      const link = {
+        id: crypto.randomUUID(),
+        url: normalizedUrl,
+        title,
+        description: '',
+        ...(typeof activeTab.favIconUrl === 'string' &&
+        activeTab.favIconUrl
+          ? { faviconUrl: activeTab.favIconUrl }
+          : {}),
+        favorite: false,
+        createdAt: Date.now(),
+      }
+
+      const saved = await persistLinks(
+        () => saveLink(link),
+        'Unable to save the current page to storage.',
+      )
+      if (saved) setActiveView('all')
+    } catch (error) {
+      console.error('Unable to save the current LinkDrop page.', error)
+      setStorageError(
+        error instanceof Error
+          ? error.message
+          : 'Unable to save the current page.',
+      )
+    }
+  }
+
   function handleDeleteLink(id) {
-    saveLinks(links.filter((link) => link.id !== id))
+    setPendingDeleteId(id)
+  }
+
+  async function confirmDeleteLink() {
+    if (!pendingDeleteId) return
+
+    const deleted = await persistLinks(
+      () => deleteLink(pendingDeleteId),
+      'Unable to delete LinkDrop link from Chrome storage.',
+    )
+    if (deleted) setPendingDeleteId(null)
   }
 
   return (
@@ -259,10 +431,22 @@ function App() {
             <span className="brand__tagline">A home for your good finds</span>
           </span>
         </div>
-        <Button className="header-add" onClick={openAddLinkModal}>
-          <Icon name="plus" size={17} />
-          <span>Add link</span>
-        </Button>
+        <div className="header-actions">
+          <Button
+            variant="secondary"
+            className="header-save"
+            aria-label="Save current page"
+            title="Save current page"
+            onClick={handleSaveCurrentPage}
+          >
+            <Icon name="page" size={17} />
+            <span>Save current page</span>
+          </Button>
+          <Button className="header-add" onClick={openAddLinkModal}>
+            <Icon name="plus" size={17} />
+            <span>Add link</span>
+          </Button>
+        </div>
       </header>
 
       <main className="main-content">
@@ -309,7 +493,11 @@ function App() {
         )}
 
         <section className="links-section" aria-label="Saved links">
-          {visibleLinks.length > 0 ? (
+          {isLoading ? (
+            <p className="loading-message" role="status">
+              Loading links…
+            </p>
+          ) : visibleLinks.length > 0 ? (
             <>
               <div className="list-heading">
                 <h2>
@@ -325,6 +513,7 @@ function App() {
                     key={link.id}
                     link={link}
                     onToggleFavorite={handleToggleFavorite}
+                    onEdit={openEditLinkModal}
                     onDelete={handleDeleteLink}
                   />
                 ))}
@@ -346,11 +535,21 @@ function App() {
       </footer>
 
       {isModalOpen && (
-        <Modal title="Save a link" onClose={closeModal}>
+        <Modal
+          title={editingLinkId ? 'Edit link' : 'Save a link'}
+          onClose={closeModal}
+        >
           <p className="modal-description">
-            Drop in a URL and we’ll keep it handy for later.
+            {editingLinkId
+              ? 'Update the details for this saved link.'
+              : 'Drop in a URL and we’ll keep it handy for later.'}
           </p>
-          <form className="link-form" onSubmit={handleAddLink}>
+          <form className="link-form" onSubmit={handleSaveLink}>
+            {storageError && (
+              <p className="storage-message" role="alert">
+                {storageError}
+              </p>
+            )}
             <TextInput
               id="link-url"
               label="Website URL"
@@ -360,29 +559,81 @@ function App() {
               value={url}
               onChange={(event) => {
                 setUrl(event.target.value)
-                if (urlError) setUrlError('')
+                if (formErrors.url) {
+                  setFormErrors((errors) => ({ ...errors, url: '' }))
+                }
               }}
-              error={urlError}
+              error={formErrors.url}
+              aria-required="true"
               autoFocus
-              required
             />
             <TextInput
               id="link-title"
-              label="Name it (optional)"
+              label="Title"
               placeholder="A useful article"
               value={title}
-              onChange={(event) => setTitle(event.target.value)}
+              onChange={(event) => {
+                setTitle(event.target.value)
+                if (formErrors.title) {
+                  setFormErrors((errors) => ({ ...errors, title: '' }))
+                }
+              }}
+              error={formErrors.title}
+              aria-required="true"
             />
+            <label className="form-field" htmlFor="link-description">
+              <span className="form-field__label">Description (optional)</span>
+              <textarea
+                className="form-field__input form-field__textarea"
+                id="link-description"
+                placeholder="Add a note about this link"
+                value={description}
+                onChange={(event) => setDescription(event.target.value)}
+                rows={3}
+              />
+            </label>
             <div className="modal-actions">
               <Button variant="secondary" onClick={closeModal}>
                 Cancel
               </Button>
               <Button type="submit">
-                <Icon name="bookmark" size={16} />
-                Save link
+                <Icon
+                  name={editingLinkId ? 'edit' : 'bookmark'}
+                  size={16}
+                />
+                {editingLinkId ? 'Save changes' : 'Save link'}
               </Button>
             </div>
           </form>
+        </Modal>
+      )}
+
+      {pendingDeleteLink && (
+        <Modal
+          title="Delete link?"
+          onClose={() => setPendingDeleteId(null)}
+        >
+          <p className="modal-description">
+            “{pendingDeleteLink.title}” will be permanently removed from your
+            collection.
+          </p>
+          {storageError && (
+            <p className="storage-message" role="alert">
+              {storageError}
+            </p>
+          )}
+          <div className="modal-actions">
+            <Button
+              variant="secondary"
+              onClick={() => setPendingDeleteId(null)}
+            >
+              Cancel
+            </Button>
+            <Button className="button--danger" onClick={confirmDeleteLink}>
+              <Icon name="trash" size={16} />
+              Delete link
+            </Button>
+          </div>
         </Modal>
       )}
     </div>

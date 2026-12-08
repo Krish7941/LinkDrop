@@ -57,6 +57,19 @@
   white-space: nowrap;
 }
 
+.header-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.link-card__favicon {
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+}
+
 .main-content {
   width: 100%;
   max-width: 700px;
@@ -157,6 +170,14 @@
 
 .links-section {
   min-height: 250px;
+}
+
+.loading-message {
+  margin: 0;
+  padding: 32px 12px;
+  color: var(--color-muted);
+  font-size: 12px;
+  text-align: center;
 }
 
 .list-heading {
@@ -279,6 +300,14 @@
   font-size: 10px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.link-card__description {
+  margin: 4px 0 0;
+  color: var(--color-muted);
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 .link-card__actions {
@@ -433,6 +462,13 @@
     box-shadow 140ms ease;
 }
 
+.form-field__textarea {
+  min-height: 74px;
+  padding: 10px 12px;
+  resize: vertical;
+  line-height: 1.45;
+}
+
 .form-field__input::placeholder {
   color: var(--color-faint);
 }
@@ -500,6 +536,15 @@
 .button--primary:hover {
   background: var(--color-brand-button-hover);
   box-shadow: 0 4px 10px rgb(0 0 0 / 24%);
+}
+
+.button--danger {
+  background: #9c3934;
+  color: white;
+}
+
+.button--danger:hover {
+  background: #b54740;
 }
 
 .button--secondary {
@@ -581,5 +626,16 @@
 
   .link-card__actions .button--icon {
     width: 27px;
+  }
+}
+
+@media (max-width: 520px) {
+  .header-save {
+    width: 37px;
+    padding: 0;
+  }
+
+  .header-save span {
+    display: none;
   }
 }
