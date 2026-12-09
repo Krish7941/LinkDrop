@@ -36,6 +36,38 @@ function formatSavedDate(timestamp) {
   })}`
 }
 
+function matchesSearch(link, query) {
+  if (!query) return true
+
+  const tags = Array.isArray(link.tags)
+    ? link.tags.filter((tag) => typeof tag === 'string').join(' ')
+    : typeof link.tags === 'string'
+      ? link.tags
+      : ''
+  const searchableText = [
+    link.title,
+    link.url,
+    getLinkDetails(link.url).hostname,
+    link.description ?? '',
+    tags,
+  ]
+
+  return searchableText.some((value) =>
+    value.toLowerCase().includes(query),
+  )
+}
+
+function getDateAddedStart(dateAdded, now) {
+  if (dateAdded === 'today') {
+    const startOfToday = new Date(now)
+    startOfToday.setHours(0, 0, 0, 0)
+    return startOfToday.getTime()
+  }
+  if (dateAdded === 'week') return now - 7 * 24 * 60 * 60 * 1000
+  if (dateAdded === 'month') return now - 30 * 24 * 60 * 60 * 1000
+  return 0
+}
+
 function normalizeUrl(value) {
   const trimmedUrl = value.trim()
   if (!trimmedUrl) {
@@ -184,6 +216,9 @@ function App() {
   const [storageError, setStorageError] = useState('')
   const [isLoading, setIsLoading] = useState(true)
   const [activeView, setActiveView] = useState('all')
+  const [searchQuery, setSearchQuery] = useState('')
+  const [dateAdded, setDateAdded] = useState('all')
+  const [dateAddedStart, setDateAddedStart] = useState(0)
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [editingLinkId, setEditingLinkId] = useState(null)
   const [pendingDeleteId, setPendingDeleteId] = useState(null)
@@ -193,7 +228,14 @@ function App() {
   const [formErrors, setFormErrors] = useState({ url: '', title: '' })
 
   const favorites = links.filter((link) => link.favorite)
-  const visibleLinks = activeView === 'favorites' ? favorites : links
+  const searchTerm = searchQuery.trim().toLowerCase()
+  const visibleLinks = links.filter(
+    (link) =>
+      (activeView !== 'favorites' || link.favorite) &&
+      matchesSearch(link, searchTerm) &&
+      link.createdAt >= dateAddedStart,
+  )
+  const hasActiveFilters = Boolean(searchTerm) || dateAdded !== 'all'
   const pendingDeleteLink = links.find((link) => link.id === pendingDeleteId)
 
   useEffect(() => {
@@ -493,6 +535,35 @@ function App() {
         )}
 
         <section className="links-section" aria-label="Saved links">
+          <div className="link-filters">
+            <TextInput
+              id="link-search"
+              label="Search links"
+              type="search"
+              placeholder="Title, URL, hostname, description, or tag"
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              className="link-filters__search"
+            />
+            <label className="form-field link-filters__date" htmlFor="date-added">
+              <span className="form-field__label">Date added</span>
+              <select
+                className="form-field__input"
+                id="date-added"
+                value={dateAdded}
+                onChange={(event) => {
+                  const value = event.target.value
+                  setDateAdded(value)
+                  setDateAddedStart(getDateAddedStart(value, Date.now()))
+                }}
+              >
+                <option value="all">Any time</option>
+                <option value="today">Today</option>
+                <option value="week">Last 7 days</option>
+                <option value="month">Last 30 days</option>
+              </select>
+            </label>
+          </div>
           {isLoading ? (
             <p className="loading-message" role="status">
               Loading links…
@@ -519,12 +590,30 @@ function App() {
                 ))}
               </div>
             </>
-          ) : (
+          ) : links.length === 0 ||
+            (activeView === 'favorites' &&
+              favorites.length === 0 &&
+              !hasActiveFilters) ? (
             <EmptyState
               isFavoritesView={activeView === 'favorites'}
               onAddLink={openAddLinkModal}
               onShowAll={() => setActiveView('all')}
             />
+          ) : (
+            <div className="empty-results" role="status">
+              <p>No links match your search and filters.</p>
+              <button
+                type="button"
+                className="empty-results__clear"
+                onClick={() => {
+                  setSearchQuery('')
+                  setDateAdded('all')
+                  setActiveView('all')
+                }}
+              >
+                Clear search and filters
+              </button>
+            </div>
           )}
         </section>
       </main>
