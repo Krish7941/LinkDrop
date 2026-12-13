@@ -4,6 +4,10 @@ import Icon from './components/Icon.jsx'
 import Modal from './components/Modal.jsx'
 import TextInput from './components/TextInput.jsx'
 import {
+  getConfidenceBand,
+  rankSavedLinks,
+} from './services/fieldMatching.js'
+import {
   deleteLink,
   getLinks,
   isSavedLink,
@@ -111,6 +115,26 @@ function isSafeFaviconUrl(value) {
   }
 }
 
+function isScannedUrlField(value) {
+  const textProperties = [
+    'tagName',
+    'type',
+    'label',
+    'placeholder',
+    'name',
+    'id',
+    'ariaLabel',
+    'nearbyText',
+  ]
+
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    textProperties.every((property) => typeof value[property] === 'string') &&
+    ['high', 'likely'].includes(value.confidence)
+  )
+}
+
 function EmptyState({ isFavoritesView, onAddLink, onShowAll }) {
   return (
     <section className="empty-state" aria-live="polite">
@@ -215,6 +239,9 @@ function App() {
   const [links, setLinks] = useState([])
   const [storageError, setStorageError] = useState('')
   const [isLoading, setIsLoading] = useState(true)
+  const [isScanningFields, setIsScanningFields] = useState(false)
+  const [scanStatus, setScanStatus] = useState('')
+  const [scanFields, setScanFields] = useState([])
   const [activeView, setActiveView] = useState('all')
   const [searchQuery, setSearchQuery] = useState('')
   const [dateAdded, setDateAdded] = useState('all')
@@ -386,6 +413,8 @@ function App() {
 
   async function handleSaveCurrentPage() {
     setStorageError('')
+    setScanStatus('')
+    setScanFields([])
 
     try {
       if (!globalThis.chrome?.tabs?.query) {
@@ -447,6 +476,134 @@ function App() {
     }
   }
 
+  async function handleScanFields() {
+    setStorageError('')
+    setScanStatus('')
+    setScanFields([])
+    setIsScanningFields(true)
+
+    try {
+      if (
+        !globalThis.chrome?.tabs?.query ||
+        !globalThis.chrome?.tabs?.sendMessage
+      ) {
+        throw new Error(
+          'Scanning page fields is only available in the extension.',
+        )
+      }
+      if (!globalThis.chrome.scripting?.executeScript) {
+        throw new Error(
+          'Page scanning is unavailable. Reload the LinkDrop extension and try again.',
+        )
+      }
+      if (!globalThis.chrome.permissions?.request) {
+        throw new Error(
+          'Chrome site access is unavailable. Reload the LinkDrop extension and try again.',
+        )
+      }
+
+      const [activeTab] = await globalThis.chrome.tabs.query({
+        active: true,
+        currentWindow: true,
+      })
+      if (typeof activeTab?.id !== 'number') {
+        throw new Error('Chrome could not identify the active page to scan.')
+      }
+      if (!activeTab.url) {
+        throw new Error('Chrome did not expose the active page address.')
+      }
+
+      const activePageUrl = new URL(activeTab.url)
+      if (!['http:', 'https:'].includes(activePageUrl.protocol)) {
+        throw new Error(
+          'Chrome cannot scan browser-internal or restricted pages. Use a regular http or https page.',
+        )
+      }
+      const originPattern = `${activePageUrl.protocol}//${activePageUrl.hostname}/*`
+      const hasSiteAccess = await globalThis.chrome.permissions.request({
+        origins: [originPattern],
+      })
+      if (!hasSiteAccess) {
+        throw new Error(
+          'Allow LinkDrop to access this site in Chrome to scan its fields.',
+        )
+      }
+
+      await globalThis.chrome.scripting.executeScript({
+        target: { tabId: activeTab.id },
+        files: ['content-script.js'],
+      })
+
+      const result = await globalThis.chrome.tabs.sendMessage(activeTab.id, {
+        type: 'LINKDROP_SCAN_VISIBLE_FIELDS',
+      })
+      if (
+        !Array.isArray(result?.fields) ||
+        !result.fields.every(isScannedUrlField)
+      ) {
+        throw new Error('The active page returned an invalid scan result.')
+      }
+
+      setScanFields(
+        result.fields.map((field, index) => {
+          const candidates = rankSavedLinks(field, links)
+          const confidenceBand = getConfidenceBand(candidates)
+
+          return {
+            ...field,
+            scanId: `scan-field-${index}`,
+            candidates,
+            confidenceBand,
+            selectedLinkId: candidates[0]?.id ?? '',
+            included: confidenceBand === 'high',
+          }
+        }),
+      )
+      setScanStatus(
+        result.fields.length === 0
+          ? 'No likely URL fields found.'
+          : `Found ${result.fields.length} likely URL ${
+              result.fields.length === 1 ? 'field' : 'fields'
+            }.`,
+      )
+    } catch (error) {
+      console.error('Unable to scan visible fields on the active page.', error)
+      const errorMessage =
+        error instanceof Error ? error.message : 'Unable to scan the active page.'
+      const cannotAccessPage = /cannot access|not allowed/i.test(errorMessage)
+      const contentScriptUnavailable =
+        /receiving end does not exist|could not establish connection/i.test(
+          errorMessage,
+        )
+      setStorageError(
+        errorMessage.includes('Allow LinkDrop to access this site')
+          ? errorMessage
+          : cannotAccessPage
+          ? 'Chrome denied access to this tab. Open LinkDrop from the toolbar and try again on a regular http or https page.'
+          : contentScriptUnavailable
+            ? 'LinkDrop could not reach its page script. Reload the page and try again; if it persists, reload the extension.'
+          : `Unable to scan the active page: ${errorMessage}`,
+      )
+    } finally {
+      setIsScanningFields(false)
+    }
+  }
+
+  function updateScannedField(scanId, changes) {
+    setScanFields((fields) =>
+      fields.map((field) =>
+        field.scanId === scanId ? { ...field, ...changes } : field,
+      ),
+    )
+  }
+
+  function handleScannedLinkSelection(scanId, linkId) {
+    updateScannedField(scanId, {
+      selectedLinkId: linkId,
+      included: Boolean(linkId),
+    })
+  }
+
   function handleDeleteLink(id) {
     setPendingDeleteId(id)
   }
@@ -476,12 +633,23 @@ function App() {
         <div className="header-actions">
           <Button
             variant="secondary"
+            className="header-scan"
+            aria-label="Scan visible fields"
+            title="Scan visible fields"
+            onClick={handleScanFields}
+            disabled={isScanningFields}
+          >
+            <Icon name="scan" size={17} />
+            <span>{isScanningFields ? 'Scanning…' : 'Scan fields'}</span>
+          </Button>
+          <Button
+            variant="secondary"
             className="header-save"
             aria-label="Save current page"
             title="Save current page"
             onClick={handleSaveCurrentPage}
           >
-            <Icon name="page" size={17} />
+            <Icon name="bookmark" size={17} />
             <span>Save current page</span>
           </Button>
           <Button className="header-add" onClick={openAddLinkModal}>
@@ -532,6 +700,150 @@ function App() {
           <p className="storage-message" role="alert">
             {storageError}
           </p>
+        )}
+        {scanStatus && (
+          <section className="scan-results" aria-label="Page scan results">
+            <p className="scan-results__summary" role="status" aria-live="polite">
+              {scanStatus}
+            </p>
+            {scanFields.length > 0 && (
+              <ul className="scan-results__list">
+                {scanFields.map((field, index) => {
+                  const title =
+                    field.label ||
+                    field.ariaLabel ||
+                    field.placeholder ||
+                    field.name ||
+                    field.id ||
+                    'URL field'
+                  const metadata = [
+                    ['Type', field.type],
+                    ['Label', field.label],
+                    ['Placeholder', field.placeholder],
+                    ['Name', field.name],
+                    ['ID', field.id],
+                    ['ARIA label', field.ariaLabel],
+                    ['Nearby text', field.nearbyText],
+                  ].filter(([, value]) => value)
+
+                  return (
+                    <li
+                      className="scan-results__item"
+                      key={`${field.id || field.name || 'field'}-${index}`}
+                    >
+                      <div className="scan-results__heading">
+                        <strong>{title}</strong>
+                        <span className="scan-results__field-type">
+                          {field.confidence === 'high'
+                            ? 'URL field'
+                            : 'Likely URL field'}
+                        </span>
+                        <span
+                          className={`scan-results__confidence scan-results__confidence--${field.confidenceBand}`}
+                        >
+                          {field.confidenceBand.charAt(0).toUpperCase() +
+                            field.confidenceBand.slice(1)}
+                        </span>
+                      </div>
+                      <dl className="scan-results__metadata">
+                        {metadata.map(([label, value]) => (
+                          <div key={label}>
+                            <dt>{label}</dt>
+                            <dd>{value}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                      <p className="scan-results__suggestion">
+                        <span>Suggested saved link:</span>{' '}
+                        {field.candidates[0]
+                          ? `${field.candidates[0].title} (${field.candidates[0].score} points)`
+                          : 'No match found'}
+                      </p>
+                      {field.candidates[0] && (
+                        <p className="scan-results__match-reason">
+                          Matched on{' '}
+                          {field.candidates[0].matchedTerms
+                            .map(
+                              ({ keyword, match, source }) =>
+                                keyword === match
+                                  ? `${keyword} (${source})`
+                                  : `${keyword} ~ ${match} (${source})`,
+                            )
+                            .join(', ')}
+                        </p>
+                      )}
+                      <label
+                        className="scan-results__override"
+                        htmlFor={field.scanId}
+                      >
+                        <span>Manual override</span>
+                        <select
+                          id={field.scanId}
+                          value={field.selectedLinkId}
+                          onChange={(event) =>
+                            handleScannedLinkSelection(
+                              field.scanId,
+                              event.target.value,
+                            )
+                          }
+                        >
+                          <option value="">Choose a saved link</option>
+                          {field.candidates.map((candidate) => (
+                            <option key={candidate.id} value={candidate.id}>
+                              {candidate.title} — {candidate.score} points
+                            </option>
+                          ))}
+                          {links
+                            .filter(
+                              (link) =>
+                                !field.candidates.some(
+                                  (candidate) => candidate.id === link.id,
+                                ),
+                            )
+                            .map((link) => (
+                            <option key={link.id} value={link.id}>
+                              {link.title}
+                            </option>
+                            ))}
+                        </select>
+                      </label>
+                      <label className="scan-results__include">
+                        <input
+                          type="checkbox"
+                          checked={field.included}
+                          disabled={!field.selectedLinkId}
+                          onChange={(event) =>
+                            updateScannedField(field.scanId, {
+                              included: event.target.checked,
+                            })
+                          }
+                        />
+                        Include this field
+                      </label>
+                      {field.confidenceBand === 'unmatched' && (
+                        <p className="scan-results__guidance">
+                          No saved link matched. Choose one manually to include
+                          this field.
+                        </p>
+                      )}
+                      {field.confidenceBand === 'ambiguous' && (
+                        <p className="scan-results__guidance">
+                          Several matches are similarly ranked. Review the
+                          suggestion or choose a saved link manually.
+                        </p>
+                      )}
+                      {field.confidenceBand === 'low' && (
+                        <p className="scan-results__guidance">
+                          This is a weak match. Review it before including this
+                          field.
+                        </p>
+                      )}
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+          </section>
         )}
 
         <section className="links-section" aria-label="Saved links">

@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>LinkDrop Scanner Test Form</title>
+    <style>
+      :root {
+        color-scheme: light;
+        font-family: system-ui, sans-serif;
+        color: #172033;
+        background: #f4f6fb;
+      }
+
+      body {
+        max-width: 760px;
+        margin: 0 auto;
+        padding: 40px 20px;
+      }
+
+      header,
+      section,
+      .field {
+        margin-bottom: 20px;
+      }
+
+      section,
+      header {
+        padding: 24px;
+        border: 1px solid #dce2ed;
+        border-radius: 12px;
+        background: #fff;
+      }
+
+      h1,
+      h2,
+      p {
+        margin-top: 0;
+      }
+
+      .field {
+        display: grid;
+        gap: 7px;
+      }
+
+      input,
+      textarea {
+        box-sizing: border-box;
+        width: 100%;
+        padding: 10px 12px;
+        border: 1px solid #aeb8ca;
+        border-radius: 7px;
+        font: inherit;
+      }
+
+      .hint {
+        color: #536078;
+        font-size: 0.9rem;
+      }
+
+      .hidden-test {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>LinkDrop Scanner Test Form</h1>
+      <p>
+        Open LinkDrop and choose <strong>Scan visible fields</strong>. This form
+        is only a fixture: it does not submit data or contact a server.
+      </p>
+      <p class="hint">
+        Expected: URL-related fields are detected; password, payment, hidden,
+        disabled, and unrelated fields are ignored. Matching suggestions depend
+        on the links saved in your LinkDrop collection.
+      </p>
+    </header>
+
+    <form>
+      <section aria-labelledby="url-fields-heading">
+        <h2 id="url-fields-heading">URL-related fields</h2>
+
+        <div class="field">
+          <label for="portfolio-url">Portfolio URL</label>
+          <input
+            id="portfolio-url"
+            name="portfolio_url"
+            type="url"
+            autocomplete="url"
+            placeholder="https://your-portfolio.example"
+          />
+        </div>
+
+        <div class="field">
+          <label for="github-profile">GitHub profile</label>
+          <input
+            id="github-profile"
+            name="github_profile"
+            type="text"
+            placeholder="Paste your GitHub profile link"
+          />
+        </div>
+
+        <div class="field">
+          <span id="docs-label">Documentation website</span>
+          <input
+            id="documentation-link"
+            name="documentation_url"
+            type="text"
+            aria-labelledby="docs-label"
+            placeholder="https://docs.example"
+          />
+        </div>
+
+        <div class="field">
+          <label for="video-link">Video URL</label>
+          <input
+            id="video-link"
+            name="video_url"
+            type="search"
+            aria-label="Video URL"
+            placeholder="Paste a video or channel link"
+          />
+        </div>
+
+        <div class="field">
+          <label for="project-links">Project links</label>
+          <textarea
+            id="project-links"
+            name="project_links"
+            rows="3"
+            placeholder="One project or showcase link per line"
+          ></textarea>
+        </div>
+
+        <div class="field">
+          <span>Reference URL</span>
+          <input
+            id="reference-url"
+            name="reference_url"
+            type="text"
+            placeholder="This may be unmatched"
+          />
+        </div>
+
+        <div class="field">
+          <label for="support-page">Help and support page</label>
+          <input
+            id="support-page"
+            name="support_page"
+            type="url"
+            placeholder="https://support.example"
+          />
+        </div>
+      </section>
+
+      <section aria-labelledby="excluded-fields-heading">
+        <h2 id="excluded-fields-heading">Fields expected to be excluded</h2>
+
+        <div class="field">
+          <label for="account-password">Password</label>
+          <input
+            id="account-password"
+            name="password"
+            type="password"
+            autocomplete="current-password"
+          />
+        </div>
+
+        <div class="field">
+          <label for="card-number">Credit card number</label>
+          <input
+            id="card-number"
+            name="cc-number"
+            type="text"
+            autocomplete="cc-number"
+          />
+        </div>
+
+        <div class="field">
+          <label for="email-address">Email address</label>
+          <input id="email-address" name="email" type="email" />
+        </div>
+
+        <div class="field">
+          <label for="full-name">Full name</label>
+          <input id="full-name" name="full_name" type="text" />
+        </div>
+
+        <div class="field">
+          <label for="disabled-url">Disabled website URL</label>
+          <input
+            id="disabled-url"
+            name="disabled_url"
+            type="url"
+            placeholder="https://disabled.example"
+            disabled
+          />
+        </div>
+
+        <input
+          id="hidden-url"
+          name="hidden_url"
+          type="url"
+          value="https://hidden.example"
+          hidden
+        />
+        <input
+          id="css-hidden-url"
+          class="hidden-test"
+          name="css_hidden_url"
+          type="url"
+          value="https://also-hidden.example"
+          aria-label="Hidden website"
+        />
+      </section>
+
+      <button type="button" disabled>Test fixture only — no submission</button>
+    </form>
+  </body>
+</html>

@@ -3,7 +3,8 @@
   "name": "LinkDrop",
   "version": "1.0.0",
   "description": "LinkDrop browser extension",
-  "permissions": ["sidePanel", "storage", "tabs"],
+  "permissions": ["sidePanel", "storage", "tabs", "scripting", "activeTab"],
+  "optional_host_permissions": ["http://*/*", "https://*/*"],
   "background": {
     "service_worker": "service-worker.js"
   },
