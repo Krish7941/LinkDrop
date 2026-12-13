@@ -125,6 +125,7 @@ function isScannedUrlField(value) {
     'id',
     'ariaLabel',
     'nearbyText',
+    'fieldId',
   ]
 
   return (
@@ -242,6 +243,13 @@ function App() {
   const [isScanningFields, setIsScanningFields] = useState(false)
   const [scanStatus, setScanStatus] = useState('')
   const [scanFields, setScanFields] = useState([])
+  const [scannedTabId, setScannedTabId] = useState(null)
+  const [isFillingFields, setIsFillingFields] = useState(false)
+  const [isUndoingFill, setIsUndoingFill] = useState(false)
+  const [fillStatus, setFillStatus] = useState('')
+  const [fillResults, setFillResults] = useState([])
+  const [fillReportAction, setFillReportAction] = useState('fill')
+  const [canUndoFill, setCanUndoFill] = useState(false)
   const [activeView, setActiveView] = useState('all')
   const [searchQuery, setSearchQuery] = useState('')
   const [dateAdded, setDateAdded] = useState('all')
@@ -544,28 +552,86 @@ function App() {
         throw new Error('The active page returned an invalid scan result.')
       }
 
-      setScanFields(
-        result.fields.map((field, index) => {
-          const candidates = rankSavedLinks(field, links)
-          const confidenceBand = getConfidenceBand(candidates)
+      const preparedFields = result.fields.map((field, index) => {
+        const candidates = rankSavedLinks(field, links)
+        const confidenceBand = getConfidenceBand(candidates)
 
-          return {
-            ...field,
-            scanId: `scan-field-${index}`,
-            candidates,
-            confidenceBand,
-            selectedLinkId: candidates[0]?.id ?? '',
-            included: confidenceBand === 'high',
-          }
-        }),
+        return {
+          ...field,
+          scanId: `scan-field-${index}`,
+          candidates,
+          confidenceBand,
+          selectedLinkId: candidates[0]?.id ?? '',
+          included: confidenceBand === 'high',
+        }
+      })
+      const strongMatches = preparedFields.filter(
+        (field) => field.confidenceBand === 'high',
       )
+      setScanFields(strongMatches)
+      setScannedTabId(activeTab.id)
+      setFillStatus('')
+      setFillResults([])
       setScanStatus(
         result.fields.length === 0
           ? 'No likely URL fields found.'
-          : `Found ${result.fields.length} likely URL ${
-              result.fields.length === 1 ? 'field' : 'fields'
-            }.`,
+          : strongMatches.length === 0
+            ? `No strong matches found among ${result.fields.length} likely URL ${
+                result.fields.length === 1 ? 'field' : 'fields'
+              }.`
+            : `Showing ${strongMatches.length} strong ${
+                strongMatches.length === 1 ? 'match' : 'matches'
+              } from ${result.fields.length} likely URL ${
+                result.fields.length === 1 ? 'field' : 'fields'
+              }.`,
       )
+      const automaticOperations = strongMatches
+        .filter((field) => field.selectedLinkId && field.included)
+        .flatMap((field) => {
+          const selectedLink = links.find(
+            (link) => link.id === field.selectedLinkId && isSavedLink(link),
+          )
+          return selectedLink
+            ? [
+                {
+                  fieldId: field.fieldId,
+                  value: selectedLink.url,
+                  fillIfEmpty: true,
+                },
+              ]
+            : []
+        })
+
+      if (automaticOperations.length === 0) {
+        setFillStatus(
+          'No empty strong-match fields were available to fill.',
+        )
+      } else {
+        try {
+          const fillResponse = await sendFillMessage(
+            'LINKDROP_FILL_FIELDS',
+            { operations: automaticOperations },
+            activeTab.id,
+          )
+          setFillReportAction('auto-fill')
+          setFillResults(fillResponse.results)
+          setCanUndoFill(fillResponse.undoable === true)
+          const succeeded = getFillResultCount(fillResponse.results, 'success')
+          const failed = getFillResultCount(fillResponse.results, 'failed')
+          setFillStatus(
+            `${succeeded} strong ${succeeded === 1 ? 'match' : 'matches'} filled; ${failed} ${
+              failed === 1 ? 'field was' : 'fields were'
+            } left unchanged.`,
+          )
+        } catch (error) {
+          console.error('Unable to automatically fill strong page matches.', error)
+          setStorageError(
+            error instanceof Error
+              ? `Fields were scanned, but automatic filling failed: ${error.message}`
+              : 'Fields were scanned, but automatic filling failed.',
+          )
+        }
+      }
     } catch (error) {
       console.error('Unable to scan visible fields on the active page.', error)
       const errorMessage =
@@ -604,6 +670,127 @@ function App() {
     })
   }
 
+  function getFillResultCount(results, status) {
+    return results.filter((result) => result.status === status).length
+  }
+
+  async function sendFillMessage(
+    type,
+    payload = {},
+    targetTabId = scannedTabId,
+  ) {
+    if (
+      typeof targetTabId !== 'number' ||
+      !globalThis.chrome?.tabs?.query ||
+      !globalThis.chrome?.tabs?.sendMessage
+    ) {
+      throw new Error('Scan the active page again before filling fields.')
+    }
+
+    const [activeTab] = await globalThis.chrome.tabs.query({
+      active: true,
+      currentWindow: true,
+    })
+    if (activeTab?.id !== targetTabId) {
+      throw new Error(
+        'The active tab changed after scanning. Return to the scanned page and try again.',
+      )
+    }
+
+    const response = await globalThis.chrome.tabs.sendMessage(targetTabId, {
+      type,
+      ...payload,
+    })
+    if (
+      !Array.isArray(response?.results) ||
+      !response.results.every(
+        (result) =>
+          result &&
+          typeof result.fieldId === 'string' &&
+          ['success', 'failed'].includes(result.status) &&
+          (result.reason === undefined || typeof result.reason === 'string'),
+      )
+    ) {
+      throw new Error(
+        'The page script returned an invalid fill result. Scan the page again.',
+      )
+    }
+
+    return response
+  }
+
+  async function handleFillFields() {
+    const operations = scanFields
+      .filter((field) => field.included && field.selectedLinkId)
+      .flatMap((field) => {
+        const selectedLink = links.find(
+          (link) => link.id === field.selectedLinkId && isSavedLink(link),
+        )
+        return selectedLink
+          ? [{ fieldId: field.fieldId, value: selectedLink.url }]
+          : []
+      })
+
+    if (operations.length === 0) {
+      setFillStatus('Select at least one field and saved link to fill.')
+      return
+    }
+
+    setStorageError('')
+    setFillStatus('')
+    setFillResults([])
+    setIsFillingFields(true)
+    try {
+      const response = await sendFillMessage('LINKDROP_FILL_FIELDS', {
+        operations,
+      })
+      setFillReportAction('fill')
+      setFillResults(response.results)
+      setCanUndoFill(response.undoable === true)
+      const succeeded = getFillResultCount(response.results, 'success')
+      const failed = getFillResultCount(response.results, 'failed')
+      setFillStatus(
+        `${succeeded} ${succeeded === 1 ? 'field' : 'fields'} filled; ${failed} ${
+          failed === 1 ? 'field' : 'fields'
+        } failed.`,
+      )
+    } catch (error) {
+      console.error('Unable to fill the reviewed page fields.', error)
+      setStorageError(
+        error instanceof Error ? error.message : 'Unable to fill page fields.',
+      )
+    } finally {
+      setIsFillingFields(false)
+    }
+  }
+
+  async function handleUndoLastFill() {
+    setStorageError('')
+    setFillStatus('')
+    setFillResults([])
+    setIsUndoingFill(true)
+    try {
+      const response = await sendFillMessage('LINKDROP_UNDO_LAST_FILL')
+      setFillReportAction('undo')
+      setFillResults(response.results)
+      setCanUndoFill(false)
+      const restored = getFillResultCount(response.results, 'success')
+      const skipped = getFillResultCount(response.results, 'failed')
+      setFillStatus(
+        `${restored} ${restored === 1 ? 'field' : 'fields'} restored; ${skipped} ${
+          skipped === 1 ? 'field was' : 'fields were'
+        } left unchanged.`,
+      )
+    } catch (error) {
+      console.error('Unable to undo the last page fill.', error)
+      setStorageError(
+        error instanceof Error ? error.message : 'Unable to undo the last fill.',
+      )
+    } finally {
+      setIsUndoingFill(false)
+    }
+  }
+
   function handleDeleteLink(id) {
     setPendingDeleteId(id)
   }
@@ -634,13 +821,13 @@ function App() {
           <Button
             variant="secondary"
             className="header-scan"
-            aria-label="Scan visible fields"
-            title="Scan visible fields"
+            aria-label="Scan fields and automatically fill strong matches"
+            title="Scan fields and fill strong matches"
             onClick={handleScanFields}
-            disabled={isScanningFields}
+            disabled={isScanningFields || isFillingFields || isUndoingFill}
           >
             <Icon name="scan" size={17} />
-            <span>{isScanningFields ? 'Scanning…' : 'Scan fields'}</span>
+            <span>{isScanningFields ? 'Scanning…' : 'Scan & fill'}</span>
           </Button>
           <Button
             variant="secondary"
@@ -706,6 +893,103 @@ function App() {
             <p className="scan-results__summary" role="status" aria-live="polite">
               {scanStatus}
             </p>
+            {(scanFields.length > 0 || canUndoFill) && (
+              <div className="scan-results__actions">
+                {scanFields.length > 0 && (
+                  <>
+                    <p className="scan-results__fill-guidance">
+                      Only strong matches are shown. Empty strong-match fields
+                      fill automatically; already-filled and sensitive fields
+                      remain untouched. LinkDrop will not submit the form.
+                    </p>
+                    <Button
+                      onClick={handleFillFields}
+                      disabled={
+                        isScanningFields ||
+                        isFillingFields ||
+                        isUndoingFill ||
+                        !scanFields.some(
+                          (field) => field.included && field.selectedLinkId,
+                        )
+                      }
+                    >
+                      {isFillingFields ? 'Filling…' : 'Fill selected fields'}
+                    </Button>
+                  </>
+                )}
+                {canUndoFill && (
+                  <Button
+                    variant="secondary"
+                    onClick={handleUndoLastFill}
+                    disabled={
+                      isScanningFields || isFillingFields || isUndoingFill
+                    }
+                  >
+                    {isUndoingFill ? 'Undoing…' : 'Undo last fill'}
+                  </Button>
+                )}
+              </div>
+            )}
+            {fillStatus && (
+              <p
+                className="scan-results__fill-status"
+                role="status"
+                aria-live="polite"
+              >
+                {fillStatus}
+              </p>
+            )}
+            {fillResults.length > 0 && (
+              <ul className="scan-results__fill-report" aria-label="Fill results">
+                {fillResults.map((result) => {
+                  const field = scanFields.find(
+                    (item) => item.fieldId === result.fieldId,
+                  )
+                  const fieldTitle = field
+                    ? field.label ||
+                      field.ariaLabel ||
+                      field.placeholder ||
+                      field.name ||
+                      field.id ||
+                      'URL field'
+                    : 'Scanned field'
+                  const succeeded = result.status === 'success'
+                  const actionLabel =
+                    fillReportAction === 'undo'
+                      ? succeeded
+                        ? 'Restored'
+                        : 'Not restored'
+                      : fillReportAction === 'auto-fill'
+                        ? succeeded
+                          ? 'Auto-filled'
+                          : 'Unchanged'
+                      : succeeded
+                        ? 'Filled'
+                        : 'Failed'
+
+                  return (
+                    <li
+                      className="scan-results__fill-result"
+                      key={`${fillReportAction}-${result.fieldId}`}
+                    >
+                      <strong>{fieldTitle}</strong>
+                      <span
+                        className={
+                          succeeded
+                            ? 'scan-results__fill-success'
+                            : 'scan-results__fill-failure'
+                        }
+                      >
+                        {actionLabel}
+                      </span>
+                      {!succeeded && result.reason && (
+                        <p>{result.reason}</p>
+                      )}
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
             {scanFields.length > 0 && (
               <ul className="scan-results__list">
                 {scanFields.map((field, index) => {
@@ -716,15 +1000,9 @@ function App() {
                     field.name ||
                     field.id ||
                     'URL field'
-                  const metadata = [
-                    ['Type', field.type],
-                    ['Label', field.label],
-                    ['Placeholder', field.placeholder],
-                    ['Name', field.name],
-                    ['ID', field.id],
-                    ['ARIA label', field.ariaLabel],
-                    ['Nearby text', field.nearbyText],
-                  ].filter(([, value]) => value)
+                  const selectedLink = links.find(
+                    (link) => link.id === field.selectedLinkId,
+                  )
 
                   return (
                     <li
@@ -745,18 +1023,10 @@ function App() {
                             field.confidenceBand.slice(1)}
                         </span>
                       </div>
-                      <dl className="scan-results__metadata">
-                        {metadata.map(([label, value]) => (
-                          <div key={label}>
-                            <dt>{label}</dt>
-                            <dd>{value}</dd>
-                          </div>
-                        ))}
-                      </dl>
                       <p className="scan-results__suggestion">
-                        <span>Suggested saved link:</span>{' '}
-                        {field.candidates[0]
-                          ? `${field.candidates[0].title} (${field.candidates[0].score} points)`
+                        <span>Selected saved link:</span>{' '}
+                        {selectedLink
+                          ? `${selectedLink.title} — ${selectedLink.url}`
                           : 'No match found'}
                       </p>
                       {field.candidates[0] && (
@@ -820,24 +1090,6 @@ function App() {
                         />
                         Include this field
                       </label>
-                      {field.confidenceBand === 'unmatched' && (
-                        <p className="scan-results__guidance">
-                          No saved link matched. Choose one manually to include
-                          this field.
-                        </p>
-                      )}
-                      {field.confidenceBand === 'ambiguous' && (
-                        <p className="scan-results__guidance">
-                          Several matches are similarly ranked. Review the
-                          suggestion or choose a saved link manually.
-                        </p>
-                      )}
-                      {field.confidenceBand === 'low' && (
-                        <p className="scan-results__guidance">
-                          This is a weak match. Review it before including this
-                          field.
-                        </p>
-                      )}
                     </li>
                   )
                 })}

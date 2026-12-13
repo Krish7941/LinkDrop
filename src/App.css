@@ -431,6 +431,69 @@
   font-weight: 650;
 }
 
+.scan-results__fill-guidance,
+.scan-results__fill-status {
+  margin: 8px 0 0;
+  color: var(--color-muted);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.scan-results__fill-guidance {
+  width: 100%;
+}
+
+.scan-results__fill-status {
+  color: var(--color-brand);
+  font-weight: 650;
+}
+
+.scan-results__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 9px;
+}
+
+.scan-results__fill-report {
+  display: grid;
+  gap: 5px;
+  margin: 9px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.scan-results__fill-result {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 3px 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--color-border);
+  color: var(--color-ink-soft);
+  font-size: 10px;
+}
+
+.scan-results__fill-result strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.scan-results__fill-result p {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--color-muted);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.scan-results__fill-success {
+  color: var(--color-brand);
+}
+
+.scan-results__fill-failure {
+  color: var(--color-danger);
+}
+
 .scan-results__list {
   display: grid;
   gap: 9px;
@@ -469,45 +532,6 @@
 .scan-results__heading .scan-results__confidence--high {
   background: var(--color-brand-soft);
   color: var(--color-brand);
-}
-
-.scan-results__heading .scan-results__confidence--medium {
-  background: rgb(239 189 100 / 12%);
-  color: var(--color-favorite);
-}
-
-.scan-results__heading .scan-results__confidence--low,
-.scan-results__heading .scan-results__confidence--ambiguous {
-  background: var(--color-danger-soft);
-  color: var(--color-danger);
-}
-
-.scan-results__heading .scan-results__confidence--unmatched {
-  color: var(--color-muted);
-}
-
-.scan-results__metadata {
-  display: grid;
-  gap: 3px;
-  margin: 6px 0 0;
-  font-size: 10px;
-}
-
-.scan-results__metadata > div {
-  display: grid;
-  grid-template-columns: 90px minmax(0, 1fr);
-  gap: 8px;
-}
-
-.scan-results__metadata dt {
-  color: var(--color-faint);
-}
-
-.scan-results__metadata dd {
-  min-width: 0;
-  margin: 0;
-  overflow-wrap: anywhere;
-  color: var(--color-muted);
 }
 
 .scan-results__suggestion {
@@ -570,12 +594,6 @@
 
 .scan-results__include input:disabled {
   cursor: not-allowed;
-}
-
-.scan-results__guidance {
-  margin: 5px 0 0;
-  color: var(--color-muted);
-  font-size: 10px;
 }
 
 .scan-results__override select:focus-visible,

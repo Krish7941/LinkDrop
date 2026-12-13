@@ -42,13 +42,23 @@ const HOST_STOP_WORDS = new Set([
   'www',
 ])
 
+const PORTFOLIO_ROLE_WORDS = new Set([
+  'artist',
+  'designer',
+  'developer',
+  'engineer',
+  'photographer',
+  'writer',
+])
+
 const SYNONYM_GROUPS = [
   ['article', 'blog', 'post', 'writing'],
   ['documentation', 'docs', 'guide', 'manual', 'reference'],
   ['help', 'support'],
+  ['personal', 'portfolio'],
   ['portfolio', 'project', 'projects', 'showcase', 'work'],
   ['profile', 'social', 'network'],
-  ['repo', 'repository', 'source', 'code'],
+  ['github', 'git', 'repo', 'repository', 'source', 'code'],
   ['shop', 'store', 'storefront', 'commerce'],
   ['stream', 'video', 'watch'],
 ]
@@ -77,9 +87,10 @@ function getFieldKeywords(field) {
 }
 
 function getSynonyms(keyword) {
-  return (
-    SYNONYM_GROUPS.find((group) => group.includes(keyword)) ?? [keyword]
-  )
+  const synonyms = SYNONYM_GROUPS.filter((group) =>
+    group.includes(keyword),
+  ).flat()
+  return synonyms.length > 0 ? [...new Set(synonyms)] : [keyword]
 }
 
 function getLinkSources(link) {
@@ -99,6 +110,34 @@ function getLinkSources(link) {
     },
     { name: 'tags', weight: 4, tokens: new Set(getTokens(tags)) },
   ]
+}
+
+function getPortfolioEvidence(fieldKeywords, link) {
+  if (!fieldKeywords.some((keyword) => ['personal', 'portfolio'].includes(keyword))) {
+    return null
+  }
+
+  const firstHostnameLabel = new URL(link.url).hostname.split('.')[0]
+  if (!/^(?:portfolio(?:-?[a-z0-9]{4,})?|port-?[a-z0-9]{4,})$/i.test(firstHostnameLabel)) {
+    return null
+  }
+
+  const role = getTokens(link.title).find((token) =>
+    PORTFOLIO_ROLE_WORDS.has(token),
+  )
+  if (!role) return null
+
+  return {
+    score: 10,
+    matchedTerms: [
+      { keyword: 'portfolio', match: role, source: 'professional title' },
+      {
+        keyword: 'portfolio',
+        match: firstHostnameLabel,
+        source: 'hostname',
+      },
+    ],
+  }
 }
 
 function rankLink(fieldKeywords, link) {
@@ -132,6 +171,12 @@ function rankLink(fieldKeywords, link) {
         })
       }
     }
+  }
+
+  const portfolioEvidence = getPortfolioEvidence(fieldKeywords, link)
+  if (portfolioEvidence) {
+    score += portfolioEvidence.score
+    matchedTerms.push(...portfolioEvidence.matchedTerms)
   }
 
   if (score === 0) return null
